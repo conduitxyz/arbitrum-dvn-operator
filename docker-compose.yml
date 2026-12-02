@@ -1,10 +1,17 @@
 # Single-operator DVN node bundle.
 #
 # ── Setup ─────────────────────────────────────────────────────────────────────
+# With keys made in the dashboard:
 #   1. In the DVN dashboard, connect your wallet and "Become an operator". It
 #      generates your keys, downloads this bundle with a complete .env and your
 #      keys in ./keys, then registers your operator and your stake.
 #   2. Unzip it and run:   docker compose up -d
+#
+# With your own operator key (KMS, hardware wallet, keystore — see README.md):
+#   1. Download the bundle from the dashboard ("Use your own operator key").
+#   2. docker compose run --rm onboard        node keys, made on this host
+#   3. ./scripts/register.sh <signer>        registers, signed by your key
+#   4. docker compose up -d
 #
 # Keys live in ./keys (gitignored). keys.secret.json holds your PRIVATE keys —
 # back it up and keep it secret.
@@ -165,6 +172,21 @@ services:
       retries: 30
       start_period: 20s
     restart: unless-stopped
+
+  # ── Onboarding (one-shot; only when you run it) ───────────────────────────
+  # For an operator key held outside the dashboard: `docker compose run --rm
+  # onboard` asks for anything .env left empty, generates this node's keys into
+  # ./keys and writes keys/registration.json for scripts/register.sh. Flags go
+  # after it (e.g. --operator 0x...). `docker compose up` never starts it.
+  onboard:
+    image: ${VN_NODE_IMAGE:-ghcr.io/conduitxyz/arbitrum-dvn}:${VN_NODE_TAG:-latest}
+    profiles: ["onboard"]
+    entrypoint: ["/app/vn-node", "onboard", "--bundle-dir", "/bundle"]
+    volumes:
+      - .:/bundle
+    stdin_open: true
+    tty: true
+    restart: "no"
 
 volumes:
   sidecar-data: {}

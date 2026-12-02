@@ -10,19 +10,29 @@ This bundle runs three containers:
 - **nitro-follower** — a read-only Nitro node that independently re-executes L2
   state so the vn-node verifies block state roots against a node you control.
 
-Two accounts are involved, and they have different jobs:
+Two roles are involved, and they have different jobs:
 
-- **Your wallet** (MetaMask, or a hardware wallet through it) **owns your stake.**
-  It funds your operator once and holds the vault shares, so only it can
-  withdraw. It is never imported into the node.
-- **Your operator key** is your operator's on-chain identity. The dashboard
-  generates it in your browser along with the node's other keys and saves it in
-  `keys/keys.secret.json`. It sends the registration transactions itself, so on
-  testnet you approve a single wallet transaction.
+- **The stake owner** holds the vault shares, so only it can withdraw the stake.
+  It is never imported into the node.
+- **Your operator key** is your operator's on-chain identity. It registers the
+  node's keys and the operator, and later leaves or rejoins the operator set.
 
-You do everything from the **DVN dashboard**: it generates your keys, gives you
-this bundle with a complete `.env`, and registers your operator and your stake.
-You don't edit any configuration by hand.
+There are two ways to onboard:
+
+- **In the dashboard** (simplest). Your wallet (MetaMask, or a hardware wallet
+  through it) owns the stake. The dashboard generates an operator key in your
+  browser along with the node's other keys, gives you this bundle with a complete
+  `.env` and the keys in `keys/keys.secret.json`, and registers everything; on
+  testnet you approve a single wallet transaction. See
+  [Step 1](#step-1--become-an-operator-in-the-dashboard).
+- **With your own operator key**: one held in AWS or GCP KMS, Turnkey, a Ledger
+  or Trezor, an encrypted keystore, or a browser wallet. The dashboard gives you
+  the bundle without keys, your node generates its own keys on your host, and one
+  script registers everything, asking your operator key for each signature.
+  Neither the operator key nor the node's keys ever reach the dashboard. See
+  [Onboard with your own operator key](#onboard-with-your-own-operator-key).
+
+Either way, you don't edit any configuration by hand.
 
 ---
 
@@ -47,10 +57,13 @@ You don't edit any configuration by hand.
 
 - **Docker** with **Compose v2** (`docker compose`, not `docker-compose`).
   Images are published for `linux/amd64` and `linux/arm64`.
-- A **wallet** (MetaMask or any injected wallet) holding a little of the parent
-  chain's native token to fund your operator key: under 0.01 HYPE on HyperEVM.
-  On networks with a real staking token it also needs the stake; on testnets
-  the operator key mints it.
+- In the dashboard: a **wallet** (MetaMask or any injected wallet) holding a
+  little of the parent chain's native token to fund your operator key: under
+  0.01 HYPE on HyperEVM. On networks with a real staking token it also needs the
+  stake; on testnets the operator key mints it.
+- With your own operator key: the key's address holding a little native token
+  for gas (under 0.01 HYPE on HyperEVM) and the staking token you'll stake, and
+  **Foundry** (`cast`) and **jq** on the machine that signs.
 - Your own **parent-chain RPC endpoint** (e.g. a free Alchemy or QuickNode key).
   The node, relay sidecar and follower all read the parent chain continuously;
   public endpoints rate-limit and will throttle your node. You do **not** need an
@@ -102,6 +115,106 @@ The bundle contains:
 - `keys/keys.secret.json` — your **private keys**: the operator key (`operator`), the
   node's BLS keys and its p2p identity. **Back this up and keep it secret.**
 - `keys/secret-keys.txt`, `keys/network.env` — derived from the above; read by the node
+
+---
+
+## Onboard with your own operator key
+
+Use this when your operator key lives where the dashboard can't reach it (AWS or
+GCP KMS, Turnkey, a Ledger or Trezor, an encrypted keystore), or when you want
+the node's keys generated on the node host. The operator key never comes near the
+node or the dashboard: `scripts/register.sh` asks it for every signature through
+Foundry's `cast`.
+
+Before you start:
+
+- The operator key's address holds a little native token for gas (under 0.01
+  HYPE on HyperEVM) and the staking token you'll stake. You bring both.
+- On a permissioned network, send that address to your Conduit contact and wait
+  until it's whitelisted. `register.sh` checks, and stops before sending anything
+  if it isn't.
+
+**1. Download the bundle.** In the dashboard, click **Become an operator**, then
+**Use your own operator key** (no wallet connection needed). You can enter your
+operator address, your parent-chain RPC and a snapshot link now, or skip them:
+the next step asks for anything left empty.
+
+**2. Generate the node's keys**, on the node host, in the bundle folder:
+
+```bash
+unzip dvn-operator-*.zip && cd dvn-operator-*/
+docker compose run --rm onboard
+```
+
+It asks for whatever `.env` left empty: your parent-chain RPC (checked against
+the network), your operator address (`cast wallet address --aws` prints a KMS
+key's; use your own signer flag), and the snapshot link (Enter skips it). It saves
+them to `.env`, generates the node's keys, and writes:
+
+| File | |
+| ---- | - |
+| `keys/keys.secret.json` | **Private.** The node's BLS keys and p2p key. Back it up; never share it. |
+| `keys/secret-keys.txt` | **Private.** The relay sidecar's copy of the header BLS key and p2p key. |
+| `keys/network.env` | This network's contract addresses. |
+| `keys/registration.json` | Public: the node's public keys and their ownership proofs, bound to your operator address. |
+
+Nothing needs uploading anywhere: the node reads these files where they are.
+Re-running reuses the same keys. To run it without prompts, pass the values as
+flags: `docker compose run --rm -T onboard --l1-rpc <url> --operator <address>
+--snapshot-url <link>`.
+
+**3. Register**, on the machine that holds your operator key, in the bundle folder:
+
+```bash
+./scripts/register.sh --aws
+```
+
+The flag says how to sign, and is passed to `cast` as-is:
+
+| Signer | Flag |
+| ------ | ---- |
+| AWS KMS | `--aws` (with `AWS_KMS_KEY_ID` and your usual AWS credentials) |
+| GCP KMS | `--gcp` (with `GCP_PROJECT_ID`, `GCP_LOCATION`, `GCP_KEY_RING`, `GCP_KEY_NAME`, `GCP_KEY_VERSION`) |
+| Turnkey | `--turnkey` (with `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_ORGANIZATION_ID`, `TURNKEY_ADDRESS`) |
+| Ledger / Trezor | `--ledger` / `--trezor` (confirm each signature on the device) |
+| Encrypted keystore | `--account <name>` or `--keystore <path>` |
+| Browser wallet | `--browser` |
+
+It asks who owns the stake and how much to stake, shows everything it will send,
+and asks once. Then it signs one key-ownership message (your operator address is
+also one of your registered keys, and proves it by signing) and sends the
+transactions: three `setKey` calls, Symbiotic operator registration, the network
+opt-in, joining the operator set (which creates your vault), the vault opt-in,
+and approving and depositing your stake. Each step is read from the chain first,
+so running it again after an interruption only sends what's missing.
+
+- `--simulate` rehearses all of it on a local fork of the parent chain (needs
+  Foundry's `anvil`): nothing is sent.
+- `--stake <amount>` (in whole tokens) and `--stake-owner <address>` answer the
+  questions in advance; `--yes` skips the confirmation.
+- **Stake owner.** The operator pays for the stake, but it's deposited for the
+  stake owner, which gets the vault shares: only it can withdraw. It defaults to
+  the operator; it can be any address you control, such as another key, a hardware
+  wallet or a Safe.
+
+If the machine that signs isn't the node host, copy the bundle folder there
+without `keys/keys.secret.json` and `keys/secret-keys.txt`: the script only needs
+`.env`, `keys/registration.json` and `scripts/`.
+
+**4. Start the node:** `docker compose up -d` (see [Step 2](#step-2--run-the-node)
+for the snapshot and what to expect).
+
+Later, from the same folder:
+
+- `./scripts/register.sh status` — your keys, opt-ins, operator-set membership,
+  vault and stake (`--stake-owner <address>` for that owner's stake and
+  withdrawals).
+- `./scripts/register.sh leave <signer>` — opt out and leave the operator set.
+- `./scripts/register.sh withdraw <signer>` — run with the **stake owner's**
+  signer: withdraws its stake. It prints when the stake can be claimed (the
+  vault's withdrawal delay); then `./scripts/register.sh claim <signer>`.
+- `./scripts/register.sh <signer>` again to rejoin after a removal: keys and
+  stake are unchanged.
 
 ---
 
@@ -174,6 +287,10 @@ operator**, choose **Manage it with its keys.secret.json** and upload
 If the operator key runs low on gas for these, the dashboard asks your wallet to
 top it up first.
 
+With your own operator key, use `scripts/register.sh` instead (`status`, `leave`,
+`withdraw`, `claim`, or no command to rejoin): see
+[Onboard with your own operator key](#onboard-with-your-own-operator-key).
+
 ### Removal from the operator set
 
 Conduit can remove an operator from the set: jail it for a period, blacklist it,
@@ -182,7 +299,8 @@ the operator at once and takes effect in the validator set at the next epoch.
 It is not slashing: your stake stays in your vault, and your opt-ins and keys
 are untouched. Nothing re-registers you
 automatically: once a jail ends (or a blacklist is lifted), rejoin from the
-dashboard. You can withdraw your stake at any time, removed or not.
+dashboard, or with `./scripts/register.sh <signer>` if you onboarded with your own
+operator key. You can withdraw your stake at any time, removed or not.
 
 ---
 
@@ -411,6 +529,10 @@ one day's worth for the network's epoch length, e.g. `24` at 1-hour epochs.
 - It **can't** move your stake: the vault shares belong to your wallet, and only
   your wallet can withdraw them.
 - Your wallet's private key is never needed by, or given to, the node.
+- With your own operator key, `keys/keys.secret.json` holds only the node's keys:
+  anyone with it can sign as your node, but can't act as your operator or touch
+  your stake. The operator key stays in your KMS, hardware wallet or keystore;
+  `register.sh` only asks it for signatures. `keys/registration.json` is public.
 - The `.env` contains your RPC URL (which may embed a provider key) but no
   private keys.
 
